@@ -13,7 +13,6 @@ async-trait = "0.1"
 axum = "0.8"
 #axum-extra = { version = "0.10", features = ["cookie"] }
 axum-login = "0.18"
-chrono = { version = "0.4", features = ["serde"] }
 derive_more = { version = "2.0.1", features = ["full"] }
 dotenvy = "0.15"
 #env_logger = "0.11.5"
