@@ -62,7 +62,7 @@ jobs:
       with:
         toolchain: stable
         components: rustfmt
-    - uses: cargo-bins/cargo-binstall@30b5ca8b54e1dcffd9548bc87ede1531310fdc67 # v1.20.0
+    - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
     - run: cargo binstall -y --force cargo-tomlfmt@0.2.1
     - run: cargo fmt --all -- --check
     - run: |
