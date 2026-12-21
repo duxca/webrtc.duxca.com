@@ -1,14 +1,13 @@
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequestParts, State};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response as HttpResponse};
 use axum::Json;
 
 use crate::app::AppState;
 use crate::auth;
 use crate::signaling::SetError;
-use crate::tokens;
 
 pub mod get_me {
     #[derive(Debug, serde::Deserialize, serde::Serialize, Clone, PartialEq)]
@@ -112,30 +111,14 @@ pub enum ErrorKind {
     StoreFull,
     TooManyKeys,
     RateLimited,
-    TooManyTokens,
-    NotFound,
 }
 
 pub(crate) fn error(status: StatusCode, kind: ErrorKind) -> HttpResponse {
     (status, Json(Response::Error(kind))).into_response()
 }
 
-/// Who is calling `/api`. Either way the store is addressed by the owner's
-/// GitHub id, so a caller only ever reaches its owner's own keys.
-pub enum ApiCaller {
-    /// Signed-in browser session.
-    Session(i64),
-    /// `Authorization: Bearer` token issued by the owner (non-browser clients).
-    Token(i64),
-}
-
-impl ApiCaller {
-    fn owner(&self) -> i64 {
-        match *self {
-            Self::Session(owner) | Self::Token(owner) => owner,
-        }
-    }
-}
+/// The signed-in user's GitHub id.
+pub struct ApiCaller(i64);
 
 /// As a parts extractor this runs before the body is read, so unauthenticated,
 /// badly authenticated or throttled requests never get their body parsed.
@@ -147,27 +130,18 @@ impl FromRequestParts<AppState> for ApiCaller {
         app: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let unauthenticated = || error(StatusCode::UNAUTHORIZED, ErrorKind::Unauthenticated);
-        // An Authorization header is always checked on its own merits and never
-        // falls back to the session cookie.
-        let caller = match tokens::bearer_token(&parts.headers) {
-            Some(token) => {
-                let owner = token
-                    .and_then(|token| app.tokens.authenticate(token))
-                    .ok_or_else(unauthenticated)?;
-                Self::Token(owner)
-            }
-            None => {
-                let user = auth::current_user(parts, app.settings.session_max_age)
-                    .await
-                    .map_err(IntoResponse::into_response)?
-                    .ok_or_else(unauthenticated)?;
-                Self::Session(user.id)
-            }
-        };
-        if !app.api_limiter.check(caller.owner()) {
+        // Never fall back to the session cookie when Authorization is present.
+        if parts.headers.contains_key(header::AUTHORIZATION) {
+            return Err(unauthenticated());
+        }
+        let user = auth::current_user(parts, app.settings.session_max_age)
+            .await
+            .map_err(IntoResponse::into_response)?
+            .ok_or_else(unauthenticated)?;
+        if !app.api_limiter.check(user.id) {
             return Err(error(StatusCode::TOO_MANY_REQUESTS, ErrorKind::RateLimited));
         }
-        Ok(caller)
+        Ok(Self(user.id))
     }
 }
 
@@ -176,7 +150,7 @@ impl FromRequestParts<AppState> for ApiCaller {
 /// Keys are free-form but always scoped to the caller's owner, so one user can
 /// never read or overwrite another user's signaling data.
 pub async fn api(
-    caller: ApiCaller,
+    ApiCaller(owner): ApiCaller,
     State(app): State<AppState>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> HttpResponse {
@@ -184,15 +158,8 @@ pub async fn api(
         Ok(Json(req)) => req,
         Err(rejection) => return error(rejection.status(), ErrorKind::InvalidRequest),
     };
-    let owner = caller.owner();
     let res: Response = match req {
-        Request::GetMe(get_me::Request {}) => match caller {
-            ApiCaller::Session(user_id) => get_me::Response { user_id }.into(),
-            // Identity lookups are for the signed-in page only.
-            ApiCaller::Token(_) => {
-                return error(StatusCode::UNAUTHORIZED, ErrorKind::Unauthenticated)
-            }
-        },
+        Request::GetMe(get_me::Request {}) => get_me::Response { user_id: owner }.into(),
         Request::SetValue(set_value::Request { key, value }) => {
             match app.signaling.set(owner, key, value) {
                 Ok(()) => set_value::Response {}.into(),
