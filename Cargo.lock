@@ -1630,7 +1630,7 @@ dependencies = [
  "async-trait",
  "axum",
  "axum-login",
- "base64 0.22.1",
+ "base64 0.23.1",
  "derive_more",
  "dotenvy",
  "envy",
